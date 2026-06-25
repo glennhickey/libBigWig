@@ -19,14 +19,14 @@ struct val_t {
 
 //Create a chromList_t and attach it to a bigWigFile_t *. Returns NULL on error
 //Note that chroms and lengths are duplicated, so you MUST free the input
-chromList_t *bwCreateChromList(const char* const* chroms, const uint32_t *lengths, int64_t n) {
+chromList_t *bwCreateChromList(const char* const* chroms, const uint64_t *lengths, int64_t n) {  //64-bit fork: chrom lengths u64
     int64_t i = 0;
     chromList_t *cl = calloc(1, sizeof(chromList_t));
     if(!cl) return NULL;
 
     cl->nKeys = n;
     cl->chrom = malloc(sizeof(char*)*n);
-    cl->len = malloc(sizeof(uint32_t)*n);
+    cl->len = malloc(sizeof(uint64_t)*n);  //64-bit fork
     if(!cl->chrom) goto error;
     if(!cl->len) goto error;
 
@@ -95,7 +95,7 @@ static int writeChromList(FILE *fp, chromList_t *cl) {
     uint16_t k;
     uint32_t j, magic = CIRTREE_MAGIC;
     uint32_t nperblock = (cl->nKeys > 0x7FFF) ? 0x7FFF : cl->nKeys; //Items per leaf/non-leaf, there are no unsigned ints in java :(
-    uint32_t nblocks, keySize = 0, valSize = 8; //In theory valSize could be optimized, in practice that'd be annoying
+    uint32_t nblocks, keySize = 0, valSize = 12; //64-bit fork: value is chromId(u32)+chromSize(u64)=12
     uint64_t i, nonLeafEnd, leafSize, nextLeaf;
     uint8_t eight;
     int64_t i64;
@@ -173,7 +173,7 @@ static int writeChromList(FILE *fp, chromList_t *cl) {
                 chrom = strncpy(chrom, cl->chrom[j], keySize);
                 if(fwrite(chrom, keySize, 1, fp) != 1) return 15;
                 if(fwrite(&j, sizeof(uint32_t), 1, fp) != 1) return 16;
-                if(fwrite(&(cl->len[j++]), sizeof(uint32_t), 1, fp) != 1) return 17;
+                if(fwrite(&(cl->len[j++]), sizeof(uint64_t), 1, fp) != 1) return 17; //64-bit fork: chromSize u64
             }
         }
     }
@@ -185,7 +185,7 @@ static int writeChromList(FILE *fp, chromList_t *cl) {
 //returns 0 on success
 //Still need to fill in indexOffset
 int bwWriteHdr(bigWigFile_t *bw) {
-    uint32_t magic = BIGWIG_MAGIC;
+    uint32_t magic = BIGWIG64_MAGIC;  //64-bit fork: non-standard magic
     uint16_t two = 4;
     FILE *fp;
     const uint8_t pbuff[58] = {0}; // 58 bytes of nothing
@@ -259,7 +259,7 @@ static int appendIndexNodeEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, 
 }
 
 //Returns 0 on success
-static int addIndexEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, uint32_t start, uint32_t end, uint64_t offset, uint64_t size) {
+static int addIndexEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, uint64_t start, uint64_t end, uint64_t offset, uint64_t size) {  //64-bit fork: start/end u64 (don't truncate the R-tree feed)
     bwRTreeNode_t *node;
 
     if(appendIndexNodeEntry(fp, tid0, tid1, start, end, offset, size)) {
@@ -272,11 +272,11 @@ static int addIndexEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, uint32_
         node->nChildren = 1;
         node->chrIdxStart = malloc(sizeof(uint32_t)*fp->writeBuffer->blockSize);
         if(!node->chrIdxStart) goto error;
-        node->baseStart = malloc(sizeof(uint32_t)*fp->writeBuffer->blockSize);
+        node->baseStart = malloc(sizeof(uint64_t)*fp->writeBuffer->blockSize);  //64-bit fork
         if(!node->baseStart) goto error;
         node->chrIdxEnd = malloc(sizeof(uint32_t)*fp->writeBuffer->blockSize);
         if(!node->chrIdxEnd) goto error;
-        node->baseEnd = malloc(sizeof(uint32_t)*fp->writeBuffer->blockSize);
+        node->baseEnd = malloc(sizeof(uint64_t)*fp->writeBuffer->blockSize);  //64-bit fork
         if(!node->baseEnd) goto error;
         node->dataOffset = malloc(sizeof(uint64_t)*fp->writeBuffer->blockSize);
         if(!node->dataOffset) goto error;
@@ -317,28 +317,30 @@ static int flushBuffer(bigWigFile_t *fp) {
     if(!wb->ltype) return 0;
 
     //Fill in the header
+    //64-bit fork: data-block header is now 32 bytes (start/end widened to u64):
+    //tid u32@0, start u64@4, end u64@12, step u32@20, span u32@24, ltype u8@28, pad@29, nItems u16@30
     if(!memcpy((char*)wb->p, &(wb->tid), sizeof(uint32_t))) return 1;
-    if(!memcpy((char*)wb->p+4, &(wb->start), sizeof(uint32_t))) return 2;
-    if(!memcpy((char*)wb->p+8, &(wb->end), sizeof(uint32_t))) return 3;
-    if(!memcpy((char*)wb->p+12, &(wb->step), sizeof(uint32_t))) return 4;
-    if(!memcpy((char*)wb->p+16, &(wb->span), sizeof(uint32_t))) return 5;
-    if(!memcpy((char*)wb->p+20, &(wb->ltype), sizeof(uint8_t))) return 6;
-    //1 byte padding
-    //Determine the number of items
+    if(!memcpy((char*)wb->p+4, &(wb->start), sizeof(uint64_t))) return 2;
+    if(!memcpy((char*)wb->p+12, &(wb->end), sizeof(uint64_t))) return 3;
+    if(!memcpy((char*)wb->p+20, &(wb->step), sizeof(uint32_t))) return 4;
+    if(!memcpy((char*)wb->p+24, &(wb->span), sizeof(uint32_t))) return 5;
+    if(!memcpy((char*)wb->p+28, &(wb->ltype), sizeof(uint8_t))) return 6;
+    //1 byte padding (offset 29)
+    //Determine the number of items (32-byte header; records: bedGraph 20, varStep 12, fixedStep 4)
     switch(wb->ltype) {
     case 1:
-        nItems = (wb->l-24)/12;
+        nItems = (wb->l-32)/20;
         break;
     case 2:
-        nItems = (wb->l-24)/8;
+        nItems = (wb->l-32)/12;
         break;
     case 3:
-        nItems = (wb->l-24)/4;
+        nItems = (wb->l-32)/4;
         break;
     default:
         return 7;
     }
-    if(!memcpy((char*)wb->p+22, &nItems, sizeof(uint16_t))) return 8;
+    if(!memcpy((char*)wb->p+30, &nItems, sizeof(uint16_t))) return 8;
 
     if(sz) {
         //compress
@@ -355,7 +357,7 @@ static int flushBuffer(bigWigFile_t *fp) {
     if(addIndexEntry(fp, wb->tid, wb->tid, wb->start, wb->end, bwTell(fp)-sz, sz)) return 11;
 
     wb->nBlocks++;
-    wb->l = 24;
+    wb->l = 32;   //64-bit fork: header is 32 bytes
     return 0;
 }
 
@@ -371,7 +373,7 @@ static void updateStats(bigWigFile_t *fp, uint32_t span, float val) {
 }
 
 //12 bytes per entry
-int bwAddIntervals(bigWigFile_t *fp, const char* const* chrom, const uint32_t *start, const uint32_t *end, const float *values, uint32_t n) {
+int bwAddIntervals(bigWigFile_t *fp, const char* const* chrom, const uint64_t *start, const uint64_t *end, const float *values, uint32_t n) {
     uint32_t tid = 0, i;
     const char *lastChrom = NULL;
     bwWriteBuffer_t *wb = fp->writeBuffer;
@@ -381,7 +383,7 @@ int bwAddIntervals(bigWigFile_t *fp, const char* const* chrom, const uint32_t *s
 
     //Flush if needed
     if(wb->ltype != 1) if(flushBuffer(fp)) return 3;
-    if(wb->l+36 > fp->hdr->bufSize) if(flushBuffer(fp)) return 4;
+    if(wb->l+52 > fp->hdr->bufSize) if(flushBuffer(fp)) return 4;  //64-bit fork: 32 hdr + 20 rec
     lastChrom = chrom[0];
     tid = bwGetTid(fp, chrom[0]);
     if(tid == (uint32_t) -1) return 5;
@@ -394,16 +396,17 @@ int bwAddIntervals(bigWigFile_t *fp, const char* const* chrom, const uint32_t *s
 
     //Ensure that everything is set correctly
     wb->ltype = 1;
-    if(wb->l <= 24) {
+    if(wb->l <= 32) {
+        wb->l = 32;   //64-bit fork: reserve the 32-byte data header for a fresh block
         wb->start = start[0];
         wb->span = 0;
         wb->step = 0;
     }
-    if(!memcpy((char*)wb->p+wb->l, start, sizeof(uint32_t))) return 7;
-    if(!memcpy((char*)wb->p+wb->l+4, end, sizeof(uint32_t))) return 8;
-    if(!memcpy((char*)wb->p+wb->l+8, values, sizeof(float))) return 9;
+    if(!memcpy((char*)wb->p+wb->l, start, sizeof(uint64_t))) return 7;
+    if(!memcpy((char*)wb->p+wb->l+8, end, sizeof(uint64_t))) return 8;
+    if(!memcpy((char*)wb->p+wb->l+16, values, sizeof(float))) return 9;
     updateStats(fp, end[0]-start[0], values[0]);
-    wb->l += 12;
+    wb->l += 20;
 
     for(i=1; i<n; i++) {
         if(strcmp(chrom[i],lastChrom) != 0) {
@@ -415,23 +418,23 @@ int bwAddIntervals(bigWigFile_t *fp, const char* const* chrom, const uint32_t *s
             wb->tid = tid;
             wb->start = start[i];
         }
-        if(wb->l+12 > fp->hdr->bufSize) { //12 bytes/entry
+        if(wb->l+20 > fp->hdr->bufSize) { //20 bytes/entry (64-bit fork)
             wb->end = end[i-1];
             flushBuffer(fp);
             wb->start = start[i];
         }
-        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint32_t))) return 11;
-        if(!memcpy((char*)wb->p+wb->l+4, &(end[i]), sizeof(uint32_t))) return 12;
-        if(!memcpy((char*)wb->p+wb->l+8, &(values[i]), sizeof(float))) return 13;
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 11;
+        if(!memcpy((char*)wb->p+wb->l+8, &(end[i]), sizeof(uint64_t))) return 12;
+        if(!memcpy((char*)wb->p+wb->l+16, &(values[i]), sizeof(float))) return 13;
         updateStats(fp, end[i]-start[i], values[i]);
-        wb->l += 12;
+        wb->l += 20;
     }
     wb->end = end[i-1];
 
     return 0;
 }
 
-int bwAppendIntervals(bigWigFile_t *fp, const uint32_t *start, const uint32_t *end, const float *values, uint32_t n) {
+int bwAppendIntervals(bigWigFile_t *fp, const uint64_t *start, const uint64_t *end, const float *values, uint32_t n) {
     uint32_t i;
     bwWriteBuffer_t *wb = fp->writeBuffer;
     if(!n) return 0;
@@ -459,7 +462,7 @@ int bwAppendIntervals(bigWigFile_t *fp, const uint32_t *start, const uint32_t *e
 }
 
 //8 bytes per entry
-int bwAddIntervalSpans(bigWigFile_t *fp, const char *chrom, const uint32_t *start, uint32_t span, const float *values, uint32_t n) {
+int bwAddIntervalSpans(bigWigFile_t *fp, const char *chrom, const uint64_t *start, uint32_t span, const float *values, uint32_t n) {
     uint32_t i, tid;
     bwWriteBuffer_t *wb = fp->writeBuffer;
     if(!n) return 0;
@@ -492,7 +495,7 @@ int bwAddIntervalSpans(bigWigFile_t *fp, const char *chrom, const uint32_t *star
     return 0;
 }
 
-int bwAppendIntervalSpans(bigWigFile_t *fp, const uint32_t *start, const float *values, uint32_t n) {
+int bwAppendIntervalSpans(bigWigFile_t *fp, const uint64_t *start, const float *values, uint32_t n) {
     uint32_t i;
     bwWriteBuffer_t *wb = fp->writeBuffer;
     if(!n) return 0;
@@ -517,7 +520,7 @@ int bwAppendIntervalSpans(bigWigFile_t *fp, const uint32_t *start, const float *
 }
 
 //4 bytes per entry
-int bwAddIntervalSpanSteps(bigWigFile_t *fp, const char *chrom, uint32_t start, uint32_t span, uint32_t step, const float *values, uint32_t n) {
+int bwAddIntervalSpanSteps(bigWigFile_t *fp, const char *chrom, uint64_t start, uint32_t span, uint32_t step, const float *values, uint32_t n) {
     uint32_t i, tid;
     bwWriteBuffer_t *wb = fp->writeBuffer;
     if(!n) return 0;
@@ -588,11 +591,11 @@ static bwRTreeNode_t *makeEmptyNode(uint32_t blockSize) {
 
     n->chrIdxStart = malloc(blockSize*sizeof(uint32_t));
     if(!n->chrIdxStart) goto error;
-    n->baseStart = malloc(blockSize*sizeof(uint32_t));
+    n->baseStart = malloc(blockSize*sizeof(uint64_t));  //64-bit fork: positions are u64
     if(!n->baseStart) goto error;
     n->chrIdxEnd = malloc(blockSize*sizeof(uint32_t));
     if(!n->chrIdxEnd) goto error;
-    n->baseEnd = malloc(blockSize*sizeof(uint32_t));
+    n->baseEnd = malloc(blockSize*sizeof(uint64_t));  //64-bit fork: positions are u64
     if(!n->baseEnd) goto error;
     n->dataOffset = calloc(blockSize,sizeof(uint64_t)); //This MUST be 0 for node writing!
     if(!n->dataOffset) goto error;
@@ -645,7 +648,7 @@ static bwRTreeNode_t *addLeaves(bwLL **ll, uint64_t *sz, uint64_t toProcess, uin
         }
     }
 
-    *sz += 4 + 24*n->nChildren;
+    *sz += 4 + 32*n->nChildren;  //64-bit fork: twig child now 32B (leaf 40B; idxSize is an estimate, as upstream)
     return n;
 
 error:
@@ -656,7 +659,8 @@ error:
 //Returns 1 on error
 int writeIndexTreeNode(FILE *fp, bwRTreeNode_t *n, uint8_t *wrote, int level) {
     uint8_t one = 0;
-    uint32_t i, j, vector[6] = {0, 0, 0, 0, 0, 0}; //The last 8 bytes are left as 0
+    uint32_t i, j;            //64-bit fork: positions written individually (baseStart/baseEnd are u64)
+    uint64_t zero64 = 0;
 
     if(n->isLeaf) return 0;
 
@@ -670,17 +674,18 @@ int writeIndexTreeNode(FILE *fp, bwRTreeNode_t *n, uint8_t *wrote, int level) {
             if(fwrite(&one, sizeof(uint8_t), 1, fp) != 1) return 1; //one byte of padding
             if(fwrite(&(n->x.child[i]->nChildren), sizeof(uint16_t), 1, fp) != 1) return 1;
             for(j=0; j<n->x.child[i]->nChildren; j++) {
-                vector[0] = n->x.child[i]->chrIdxStart[j];
-                vector[1] = n->x.child[i]->baseStart[j];
-                vector[2] = n->x.child[i]->chrIdxEnd[j];
-                vector[3] = n->x.child[i]->baseEnd[j];
+                //64-bit fork: chrIdxStart(u32) baseStart(u64) chrIdxEnd(u32) baseEnd(u64) = 24 bytes
+                if(fwrite(&(n->x.child[i]->chrIdxStart[j]), sizeof(uint32_t), 1, fp) != 1) return 1;
+                if(fwrite(&(n->x.child[i]->baseStart[j]), sizeof(uint64_t), 1, fp) != 1) return 1;
+                if(fwrite(&(n->x.child[i]->chrIdxEnd[j]), sizeof(uint32_t), 1, fp) != 1) return 1;
+                if(fwrite(&(n->x.child[i]->baseEnd[j]), sizeof(uint64_t), 1, fp) != 1) return 1;
                 if(n->x.child[i]->isLeaf) {
-                    //Include the offset and size
-                    if(fwrite(vector, sizeof(uint32_t), 4, fp) != 4) return 1;
+                    //leaf child = 24 + dataOffset(u64) + size(u64) = 40 bytes
                     if(fwrite(&(n->x.child[i]->dataOffset[j]), sizeof(uint64_t), 1, fp) != 1) return 1;
                     if(fwrite(&(n->x.child[i]->x.size[j]), sizeof(uint64_t), 1, fp) != 1) return 1;
                 } else {
-                    if(fwrite(vector, sizeof(uint32_t), 6, fp) != 6) return 1;
+                    //twig child = 24 + child-offset placeholder(u64) = 32 bytes
+                    if(fwrite(&zero64, sizeof(uint64_t), 1, fp) != 1) return 1;
                 }
             }
             *wrote = 1;
@@ -697,7 +702,7 @@ int writeIndexOffsets(FILE *fp, bwRTreeNode_t *n, uint64_t offset) {
     if(n->isLeaf) return 0;
     for(i=0; i<n->nChildren; i++) {
         if(writeIndexOffsets(fp, n->x.child[i], n->dataOffset[i])) return 1;
-        if(writeAtPos(&(n->dataOffset[i]), sizeof(uint64_t), 1, offset+20+24*i, fp)) return 2;
+        if(writeAtPos(&(n->dataOffset[i]), sizeof(uint64_t), 1, offset+28+32*i, fp)) return 2; //64-bit fork: twig child 32B, child-offset@24 within child
     }
     return 0;
 }
@@ -748,7 +753,7 @@ int writeIndex(bigWigFile_t *fp) {
     //Make the tree
     if(ll == fp->writeBuffer->currentIndexNode) {
         root = ll->node;
-        idxSize = 4 + 24*root->nChildren;
+        idxSize = 4 + 32*root->nChildren;  //64-bit fork: twig child 32B
     } else {
         root = addLeaves(&ll, &idxSize, ceil(((double)fp->writeBuffer->nBlocks)/fp->writeBuffer->blockSize), fp->writeBuffer->blockSize);
     }
@@ -782,18 +787,19 @@ int writeIndex(bigWigFile_t *fp) {
     if(fwrite(&one, sizeof(uint8_t), 1, fp->URL->x.fp) != 1) return 17; //one byte of padding
     if(fwrite(&(root->nChildren), sizeof(uint16_t), 1, fp->URL->x.fp) != 1) return 18;
     for(i=0; i<root->nChildren; i++) {
-        vector[0] = root->chrIdxStart[i];
-        vector[1] = root->baseStart[i];
-        vector[2] = root->chrIdxEnd[i];
-        vector[3] = root->baseEnd[i];
+        //64-bit fork: per child = chrIdxStart(u32) baseStart(u64) chrIdxEnd(u32) baseEnd(u64) = 24B,
+        //then leaf: dataOffset(u64)+size(u64) [40B]; twig: child-offset placeholder(u64) [32B]
+        if(fwrite(&(root->chrIdxStart[i]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 19;
+        if(fwrite(&(root->baseStart[i]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 19;
+        if(fwrite(&(root->chrIdxEnd[i]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 19;
+        if(fwrite(&(root->baseEnd[i]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 19;
         if(root->isLeaf) {
-            //Include the offset and size
-            if(fwrite(vector, sizeof(uint32_t), 4, fp->URL->x.fp) != 4) return 19;
             if(fwrite(&(root->dataOffset[i]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 20;
             if(fwrite(&(root->x.size[i]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 21;
         } else {
-            root->dataOffset[i] = 0; //FIXME: Something upstream is setting this to impossible values (e.g., 0x21?!?!?)
-            if(fwrite(vector, sizeof(uint32_t), 6, fp->URL->x.fp) != 6) return 22;
+            uint64_t zero64 = 0;
+            root->dataOffset[i] = 0;
+            if(fwrite(&zero64, sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 22;
         }
     }
 
@@ -1111,7 +1117,7 @@ int writeZoomLevels(bigWigFile_t *fp) {
         ll = fp->writeBuffer->firstIndexNode;
         if(ll == fp->writeBuffer->currentIndexNode) {
             root = ll->node;
-            idxSize = 4 + 24*root->nChildren;
+            idxSize = 4 + 32*root->nChildren;  //64-bit fork: twig child 32B
         } else {
             root = addLeaves(&ll, &idxSize, ceil(((double)fp->writeBuffer->nBlocks)/fp->writeBuffer->blockSize), fp->writeBuffer->blockSize);
         }

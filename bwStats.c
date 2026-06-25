@@ -60,7 +60,7 @@ double getScalar(uint32_t i_start, uint32_t i_end, uint32_t b_start, uint32_t b_
 }
 
 //Returns NULL on error
-static struct vals_t *getVals(bigWigFile_t *fp, bwOverlapBlock_t *o, int i, uint32_t tid, uint32_t start, uint32_t end) {
+static struct vals_t *getVals(bigWigFile_t *fp, bwOverlapBlock_t *o, int i, uint32_t tid, uint64_t start, uint64_t end) {
     void *buf = NULL, *compBuf = NULL;
     uLongf sz = fp->hdr->bufSize;
     int compressed = 0, rv;
@@ -136,7 +136,7 @@ error:
 }
 
 //On error, errno is set to ENOMEM and NaN is returned (though NaN can be returned normally)
-static double blockMean(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockMean(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j;
     double output = 0.0, coverage = 0.0;
     struct vals_t *v = NULL;
@@ -165,7 +165,7 @@ error:
     return strtod("NaN", NULL);
 }
 
-static double intMean(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t end) {
+static double intMean(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     double sum = 0.0;
     uint32_t nBases = 0, i, start_use, end_use;
 
@@ -184,7 +184,7 @@ static double intMean(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t e
 }
 
 //Does UCSC compensate for partial block/range overlap?
-static double blockDev(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockDev(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j;
     double mean = 0.0, ssq = 0.0, coverage = 0.0, diff;
     struct vals_t *v = NULL;
@@ -220,7 +220,7 @@ error:
 }
 
 //This uses compensated summation to account for finite precision math
-static double intDev(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t end) {
+static double intDev(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     double v1 = 0.0, mean, rv;
     uint32_t nBases = 0, i, start_use, end_use;
 
@@ -243,7 +243,7 @@ static double intDev(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t en
     return rv;
 }
 
-static double blockMax(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockMax(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j, isNA = 1;
     double o = strtod("NaN", NULL);
     struct vals_t *v = NULL;
@@ -287,7 +287,7 @@ static double intMax(bwOverlappingIntervals_t* ints) {
     return o;
 }
 
-static double blockMin(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockMin(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j, isNA = 1;
     double o = strtod("NaN", NULL);
     struct vals_t *v = NULL;
@@ -330,7 +330,7 @@ static double intMin(bwOverlappingIntervals_t* ints) {
 }
 
 //Does UCSC compensate for only partial block/interval overlap?
-static double blockCoverage(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockCoverage(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j;
     double o = 0.0;
     struct vals_t *v = NULL;
@@ -356,7 +356,7 @@ error:
     return strtod("NaN", NULL);
 }
 
-static double intCoverage(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t end) {
+static double intCoverage(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     uint32_t i, start_use, end_use;
     double o = 0.0;
 
@@ -373,7 +373,7 @@ static double intCoverage(bwOverlappingIntervals_t* ints, uint32_t start, uint32
     return o/(end-start);
 }
 
-static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint32_t start, uint32_t end) {
+static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j, sizeUse;
     double o = 0.0;
     struct vals_t *v = NULL;
@@ -402,7 +402,7 @@ error:
     return strtod("NaN", NULL);
 }
 
-static double intSum(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t end) {
+static double intSum(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     uint32_t i, start_use, end_use;
     double o = 0.0;
 
@@ -420,10 +420,10 @@ static double intSum(bwOverlappingIntervals_t* ints, uint32_t start, uint32_t en
 }
 
 //Returns NULL on error, otherwise a double* that needs to be free()d
-static double *bwStatsFromZoom(bigWigFile_t *fp, int32_t level, uint32_t tid, uint32_t start, uint32_t end, uint32_t nBins, enum bwStatsType type) {
+static double *bwStatsFromZoom(bigWigFile_t *fp, int32_t level, uint32_t tid, uint64_t start, uint64_t end, uint32_t nBins, enum bwStatsType type) {
     bwOverlapBlock_t *blocks = NULL;
     double *output = NULL;
-    uint32_t pos = start, i, end2;
+    uint64_t pos = start, end2; uint32_t i;  //64-bit fork: pos/end2 are positions
 
     if(!fp->hdr->zoomHdrs->idx[level]) {
         fp->hdr->zoomHdrs->idx[level] = bwReadIndex(fp, fp->hdr->zoomHdrs->indexOffset[level]);
@@ -476,16 +476,17 @@ static double *bwStatsFromZoom(bigWigFile_t *fp, int32_t level, uint32_t tid, ui
     return output;
 
 error:
-    fprintf(stderr, "got an error in bwStatsFromZoom in the range %"PRIu32"-%"PRIu32": %s\n", pos, end2, strerror(errno));
+    fprintf(stderr, "got an error in bwStatsFromZoom in the range %"PRIu64"-%"PRIu64": %s\n", pos, end2, strerror(errno));
     if(blocks) destroyBWOverlapBlock(blocks);
     if(output) free(output);
     return NULL;
 }
 
-double *bwStatsFromFull(bigWigFile_t *fp, const char *chrom, uint32_t start, uint32_t end, uint32_t nBins, enum bwStatsType type) {
+double *bwStatsFromFull(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end, uint32_t nBins, enum bwStatsType type) {
     bwOverlappingIntervals_t *ints = NULL;
     double *output = malloc(sizeof(double)*nBins);
-    uint32_t i, pos = start, end2;
+    uint32_t i;
+    uint64_t pos = start, end2;  //64-bit fork: pos/end2 are positions, must not truncate
     if(!output) return NULL;
 
     for(i=0; i<nBins; i++) {
@@ -527,7 +528,7 @@ double *bwStatsFromFull(bigWigFile_t *fp, const char *chrom, uint32_t start, uin
 
 //Returns a list of floats of length nBins that must be free()d
 //On error, NULL is returned
-double *bwStats(bigWigFile_t *fp, const char *chrom, uint32_t start, uint32_t end, uint32_t nBins, enum bwStatsType type) {
+double *bwStats(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end, uint32_t nBins, enum bwStatsType type) {
     int32_t level = determineZoomLevel(fp, ((double)(end-start))/((int) nBins));
     uint32_t tid = bwGetTid(fp, chrom);
     if(tid == (uint32_t) -1) return NULL;
