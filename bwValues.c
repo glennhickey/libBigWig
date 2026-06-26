@@ -708,7 +708,8 @@ error:
 //If includeNA is not 0 then ->start is also NULL, since it's implied
 //Note that bwDestroyOverlappingIntervals() will work in either case
 bwOverlappingIntervals_t *bwGetValues(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end, int includeNA) {
-    uint32_t i, j, n;
+    uint32_t i, n;
+    uint64_t j;  //64-bit fork: j iterates per-base positions (>2^32), must not truncate
     bwOverlappingIntervals_t *output = NULL;
     bwOverlappingIntervals_t *intermediate = bwGetOverlappingIntervals(fp, chrom, start, end);
     if(!intermediate) return NULL;
@@ -734,7 +735,7 @@ bwOverlappingIntervals_t *bwGetValues(bigWigFile_t *fp, const char *chrom, uint6
             n += intermediate->end[i]-intermediate->start[i];
         }
         output->l = n;
-        output->start = malloc(sizeof(uint32_t)*n);
+        output->start = malloc(sizeof(uint64_t)*n);  //64-bit fork: start[] is u64*
         if(!output->start) goto error;
         output->value = malloc(sizeof(float)*n);
         if(!output->value) goto error;

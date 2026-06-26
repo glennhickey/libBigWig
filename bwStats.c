@@ -47,7 +47,7 @@ void destroyVals_t(struct vals_t *v) {
 }
 
 //Determine the base-pair overlap between an interval and a block
-double getScalar(uint32_t i_start, uint32_t i_end, uint32_t b_start, uint32_t b_end) {
+double getScalar(uint64_t i_start, uint64_t i_end, uint64_t b_start, uint64_t b_end) {  //64-bit fork: positions u64
     double rv = 0.0;
     if(b_start <= i_start) {
         if(b_end > i_start) rv = ((double)(b_end - i_start))/(b_end-b_start);
@@ -64,7 +64,7 @@ static struct vals_t *getVals(bigWigFile_t *fp, bwOverlapBlock_t *o, int i, uint
     void *buf = NULL, *compBuf = NULL;
     uLongf sz = fp->hdr->bufSize;
     int compressed = 0, rv;
-    uint32_t *p, vtid, vstart, vend;
+    uint8_t *p; uint32_t vtid; uint64_t vstart, vend;  //64-bit fork: positions u64, byte-ptr for 40B records
     struct vals_t *vals = NULL;
     struct val_t *v = NULL;
 
@@ -95,16 +95,17 @@ static struct vals_t *getVals(bigWigFile_t *fp, bwOverlapBlock_t *o, int i, uint
         sz = o->size[i];
     }
 
-    p = buf;
-    while(((uLongf) ((char*)p - (char*)buf)) < sz) {
-        vtid = p[0];
-        vstart = p[1];
-        vend = p[2];
-        v->nBases = p[3];
-        v->min = ((float*) p)[4];
-        v->max = ((float*) p)[5];
-        v->sum = ((float*) p)[6];
-        v->sumsq = ((float*) p)[7];
+    p = (uint8_t*)buf;
+    while(((uLongf)(p - (uint8_t*)buf)) < sz) {
+        //64-bit fork: 40B zoom record -- chromId u32@0, start u64@4, end u64@12, nBases u32@20, min/max/sum/sumsq @24/28/32/36
+        vtid = *(uint32_t*)(p+0);
+        vstart = *(uint64_t*)(p+4);
+        vend = *(uint64_t*)(p+12);
+        v->nBases = *(uint32_t*)(p+20);
+        v->min = *(float*)(p+24);
+        v->max = *(float*)(p+28);
+        v->sum = *(float*)(p+32);
+        v->sumsq = *(float*)(p+36);
         v->scalar = getScalar(start, end, vstart, vend);
 
         if(tid == vtid) {
@@ -119,7 +120,7 @@ static struct vals_t *getVals(bigWigFile_t *fp, bwOverlapBlock_t *o, int i, uint
         } else if(vtid > tid) {
             break;
         }
-        p+=8;
+        p += 40;  //64-bit fork: advance one 40B zoom record
     }
 
     free(v);
@@ -167,7 +168,7 @@ error:
 
 static double intMean(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     double sum = 0.0;
-    uint32_t nBases = 0, i, start_use, end_use;
+    uint32_t i; uint64_t nBases = 0, start_use, end_use;  //64-bit fork: positions u64
 
     if(!ints->l) return strtod("NaN", NULL);
 
@@ -222,7 +223,7 @@ error:
 //This uses compensated summation to account for finite precision math
 static double intDev(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
     double v1 = 0.0, mean, rv;
-    uint32_t nBases = 0, i, start_use, end_use;
+    uint32_t i; uint64_t nBases = 0, start_use, end_use;  //64-bit fork: positions u64
 
     if(!ints->l) return strtod("NaN", NULL);
     mean = intMean(ints, start, end);
@@ -357,7 +358,7 @@ error:
 }
 
 static double intCoverage(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
-    uint32_t i, start_use, end_use;
+    uint32_t i; uint64_t start_use, end_use;  //64-bit fork: positions u64
     double o = 0.0;
 
     if(!ints->l) return strtod("NaN", NULL);
@@ -374,7 +375,7 @@ static double intCoverage(bwOverlappingIntervals_t* ints, uint64_t start, uint64
 }
 
 static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
-    uint32_t i, j, sizeUse;
+    uint32_t i, j;
     double o = 0.0;
     struct vals_t *v = NULL;
 
@@ -385,10 +386,10 @@ static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid,
         v = getVals(fp, blocks, i, tid, start, end);
         if(!v) goto error;
         for(j=0; j<v->n; j++) {
-            //Multiply the block average by min(bases covered, block overlap with interval)
-            sizeUse = v->vals[j]->scalar;
-            if(sizeUse > v->vals[j]->nBases) sizeUse = v->vals[j]->nBases;
-            o+= (v->vals[j]->sum * sizeUse) / v->vals[j]->nBases;
+            //64-bit fork: getScalar is fractional (commit ad0bbad), so the record's stored
+            //sum contributes scaled by its fractional overlap with the query bin. (The old
+            //sizeUse=scalar truncated the fraction to a uint32_t 0/1 -> wrong sum at zoom levels.)
+            o += v->vals[j]->sum * v->vals[j]->scalar;
         }
         destroyVals_t(v);
     }
@@ -403,7 +404,7 @@ error:
 }
 
 static double intSum(bwOverlappingIntervals_t* ints, uint64_t start, uint64_t end) {
-    uint32_t i, start_use, end_use;
+    uint32_t i; uint64_t start_use, end_use;  //64-bit fork: positions u64
     double o = 0.0;
 
     if(!ints->l) return strtod("NaN", NULL);

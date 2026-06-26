@@ -243,7 +243,7 @@ static int insertIndexNode(bigWigFile_t *fp, bwRTreeNode_t *leaf) {
 }
 
 //0 on success
-static int appendIndexNodeEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, uint32_t start, uint32_t end, uint64_t offset, uint64_t size) {
+static int appendIndexNodeEntry(bigWigFile_t *fp, uint32_t tid0, uint32_t tid1, uint64_t start, uint64_t end, uint64_t offset, uint64_t size) {  //64-bit fork: start/end u64 (else entries 2+ in a node truncate baseStart/baseEnd to u32)
     bwLL *n = fp->writeBuffer->currentIndexNode;
     if(!n) return 1;
     if(n->node->nChildren >= fp->writeBuffer->blockSize) return 2;
@@ -737,7 +737,7 @@ int writeIndex(bigWigFile_t *fp) {
     uint32_t four = IDX_MAGIC;
     uint64_t idxSize = 0, foo;
     uint8_t one = 0;
-    uint32_t i, vector[6] = {0, 0, 0, 0, 0, 0}; //The last 8 bytes are left as 0
+    uint32_t i;  //64-bit fork: root node written field-by-field (no u32 vector)
     bwLL *ll = fp->writeBuffer->firstIndexNode, *p;
     bwRTreeNode_t *root = NULL;
 
@@ -859,13 +859,18 @@ int makeZoomLevels(bigWigFile_t *fp) {
     for(i=0; i<fp->hdr->nLevels; i++) {
         fp->writeBuffer->firstZoomBuffer[i] = calloc(1, sizeof(bwZoomBuffer_t));
         if(!fp->writeBuffer->firstZoomBuffer[i]) goto error;
-        fp->writeBuffer->firstZoomBuffer[i]->p = calloc(fp->hdr->bufSize/32, 32);
+        //64-bit fork: zoom records are 40 bytes (chromId u32@0, start u64@4, end u64@12, ...)
+        fp->writeBuffer->firstZoomBuffer[i]->p = calloc(fp->hdr->bufSize/40, 40);
         if(!fp->writeBuffer->firstZoomBuffer[i]->p) goto error;
-        fp->writeBuffer->firstZoomBuffer[i]->m = fp->hdr->bufSize;
-        ((uint32_t*)fp->writeBuffer->firstZoomBuffer[i]->p)[0] = 0;
-        ((uint32_t*)fp->writeBuffer->firstZoomBuffer[i]->p)[1] = 0;
-        ((uint32_t*)fp->writeBuffer->firstZoomBuffer[i]->p)[2] = fp->hdr->zoomHdrs->level[i];
-        if(fp->hdr->zoomHdrs->level[i] > fp->cl->len[0]) ((uint32_t*)fp->writeBuffer->firstZoomBuffer[i]->p)[2] = fp->cl->len[0];
+        fp->writeBuffer->firstZoomBuffer[i]->m = (fp->hdr->bufSize/40)*40;
+        {
+            uint8_t *zp = (uint8_t*)fp->writeBuffer->firstZoomBuffer[i]->p;
+            *(uint32_t*)(zp+0) = 0;   //chromId
+            *(uint64_t*)(zp+4) = 0;   //start
+            uint64_t e0 = fp->hdr->zoomHdrs->level[i];
+            if(e0 > fp->cl->len[0]) e0 = fp->cl->len[0];
+            *(uint64_t*)(zp+12) = e0; //end
+        }
         fp->writeBuffer->lastZoomBuffer[i] =  fp->writeBuffer->firstZoomBuffer[i];
     }
 
@@ -908,7 +913,7 @@ void nextPos(bigWigFile_t *fp, uint32_t size, uint32_t *pos, uint32_t desiredTid
 }
 
 //Return the number of bases two intervals overlap
-uint32_t overlapsInterval(uint32_t tid0, uint32_t start0, uint32_t end0, uint32_t tid1, uint32_t start1, uint32_t end1) {
+uint32_t overlapsInterval(uint32_t tid0, uint64_t start0, uint64_t end0, uint32_t tid1, uint64_t start1, uint64_t end1) {  //64-bit fork: positions u64
     if(tid0 != tid1) return 0;
     if(end0 <= start1) return 0;
     if(end1 <= start0) return 0;
@@ -922,72 +927,82 @@ uint32_t overlapsInterval(uint32_t tid0, uint32_t start0, uint32_t end0, uint32_
 }
 
 //Returns the number of bases of the interval written
-uint32_t updateInterval(bigWigFile_t *fp, bwZoomBuffer_t *buffer, double *sum, double *sumsq, uint32_t size, uint32_t tid, uint32_t start, uint32_t end, float value) {
-    uint32_t *p2 = (uint32_t*) buffer->p;
-    float *fp2 = (float*) p2;
+//64-bit fork: zoom-summary record is 40 bytes -- chromId u32@0, start u64@4,
+//end u64@12, nBases u32@20, min/max/sum/sumsq float@24/28/32/36. Positions are
+//u64; the bin size + the per-call overlap (rv) stay u32 (bounded for sane levels).
+uint32_t updateInterval(bigWigFile_t *fp, bwZoomBuffer_t *buffer, double *sum, double *sumsq, uint32_t size, uint32_t tid, uint64_t start, uint64_t end, float value) {
+    uint8_t *b = (uint8_t*) buffer->p;
     uint32_t rv = 0, offset = 0;
     if(!buffer) return 0;
-    if(buffer->l+32 >= buffer->m) return 0;
-
-    //Make sure that we don't overflow a uint32_t by adding some huge value to start
-    if(start + size < start) size = ((uint32_t) -1) - start;
+    if(buffer->l+40 >= buffer->m) return 0;
+    #define ZC(o)   (*(uint32_t*)(b + (size_t)(o)*40 + 0))
+    #define ZS(o)   (*(uint64_t*)(b + (size_t)(o)*40 + 4))
+    #define ZE(o)   (*(uint64_t*)(b + (size_t)(o)*40 + 12))
+    #define ZN(o)   (*(uint32_t*)(b + (size_t)(o)*40 + 20))
+    #define ZMIN(o) (*(float*)(b + (size_t)(o)*40 + 24))
+    #define ZMAX(o) (*(float*)(b + (size_t)(o)*40 + 28))
+    #define ZSUM(o) (*(float*)(b + (size_t)(o)*40 + 32))
+    #define ZSQ(o)  (*(float*)(b + (size_t)(o)*40 + 36))
 
     if(buffer->l) {
-        offset = buffer->l/32;
+        offset = buffer->l/40;
     } else {
-        p2[0] = tid;
-        p2[1] = start;
-        if(start+size < end) p2[2] = start+size;
-        else p2[2] = end;
+        ZC(0) = tid;
+        ZS(0) = start;
+        ZE(0) = (start+size < end) ? start+size : end;
     }
 
     //Do we have any overlap with the previously added interval?
     if(offset) {
-        rv = overlapsInterval(p2[8*(offset-1)], p2[8*(offset-1)+1], p2[8*(offset-1)+1] + size, tid, start, end);
+        rv = overlapsInterval(ZC(offset-1), ZS(offset-1), ZS(offset-1) + size, tid, start, end);
         if(rv) {
-            p2[8*(offset-1)+2] = start + rv;
-            p2[8*(offset-1)+3] += rv;
-            if(fp2[8*(offset-1)+4] > value) fp2[8*(offset-1)+4] = value;
-            if(fp2[8*(offset-1)+5] < value) fp2[8*(offset-1)+5] = value;
+            ZE(offset-1) = start + rv;
+            ZN(offset-1) += rv;
+            if(ZMIN(offset-1) > value) ZMIN(offset-1) = value;
+            if(ZMAX(offset-1) < value) ZMAX(offset-1) = value;
             *sum += rv*value;
             *sumsq += rv*pow(value, 2.0);
             return rv;
         } else {
-            fp2[8*(offset-1)+6] = *sum;
-            fp2[8*(offset-1)+7] = *sumsq;
+            ZSUM(offset-1) = *sum;
+            ZSQ(offset-1) = *sumsq;
             *sum = 0.0;
             *sumsq = 0.0;
         }
     }
 
-    //If we move to a new interval then skip iterating over a bunch of obviously non-overlapping intervals
-    if(offset && p2[8*offset+2] == 0) {
-        p2[8*offset] = tid;
-        p2[8*offset+1] = start;
-        if(start+size < end) p2[8*offset+2] = start+size;
-        else p2[8*offset+2] = end;
-        //nextPos(fp, size, p2+8*offset, tid); //We can actually skip uncovered intervals
+    //If we move to a new interval then skip obviously non-overlapping intervals
+    if(offset && ZE(offset) == 0) {
+        ZC(offset) = tid;
+        ZS(offset) = start;
+        ZE(offset) = (start+size < end) ? start+size : end;
     }
 
     //Add a new entry
-    while(!(rv = overlapsInterval(p2[8*offset], p2[8*offset+1], p2[8*offset+1] + size, tid, start, end))) {
-        p2[8*offset] = tid;
-        p2[8*offset+1] = start;
-        if(start+size < end) p2[8*offset+2] = start+size;
-        else p2[8*offset+2] = end;
-        //nextPos(fp, size, p2+8*offset, tid);
+    while(!(rv = overlapsInterval(ZC(offset), ZS(offset), ZS(offset) + size, tid, start, end))) {
+        ZC(offset) = tid;
+        ZS(offset) = start;
+        ZE(offset) = (start+size < end) ? start+size : end;
     }
-    p2[8*offset+3] = rv;
-    fp2[8*offset+4] = value; //min
-    fp2[8*offset+5] = value; //max
+    ZN(offset) = rv;
+    ZMIN(offset) = value; //min
+    ZMAX(offset) = value; //max
     *sum += rv * value;
     *sumsq += rv * pow(value,2.0);
-    buffer->l += 32;
+    buffer->l += 40;
     return rv;
+    #undef ZC
+    #undef ZS
+    #undef ZE
+    #undef ZN
+    #undef ZMIN
+    #undef ZMAX
+    #undef ZSUM
+    #undef ZSQ
 }
 
 //Returns 0 on success
-int addIntervalValue(bigWigFile_t *fp, uint64_t *nEntries, double *sum, double *sumsq, bwZoomBuffer_t *buffer, uint32_t itemsPerSlot, uint32_t zoom, uint32_t tid, uint32_t start, uint32_t end, float value) {
+int addIntervalValue(bigWigFile_t *fp, uint64_t *nEntries, double *sum, double *sumsq, bwZoomBuffer_t *buffer, uint32_t itemsPerSlot, uint32_t zoom, uint32_t tid, uint64_t start, uint64_t end, float value) {  //64-bit fork: start/end u64
     bwZoomBuffer_t *newBuffer = NULL;
     uint32_t rv;
 
@@ -997,12 +1012,13 @@ int addIntervalValue(bigWigFile_t *fp, uint64_t *nEntries, double *sum, double *
             //Allocate a new buffer
             newBuffer = calloc(1, sizeof(bwZoomBuffer_t));
             if(!newBuffer) return 1;
-            newBuffer->p = calloc(itemsPerSlot, 32);
+            newBuffer->p = calloc(itemsPerSlot, 40);  //64-bit fork: 40B records
             if(!newBuffer->p) goto error;
-            newBuffer->m = itemsPerSlot*32;
-            memcpy(newBuffer->p, (unsigned char*)buffer->p+buffer->l-32, 4);
-            memcpy((unsigned char*)newBuffer->p+4, (unsigned char*)buffer->p + buffer->l-28, 4);
-            ((uint32_t*) newBuffer->p)[2] = ((uint32_t*) newBuffer->p)[1] + zoom;
+            newBuffer->m = itemsPerSlot*40;
+            //carry the last record's chromId(@0,4B) + start(@4,8B u64); end(@12) = start + zoom
+            memcpy(newBuffer->p, (unsigned char*)buffer->p+buffer->l-40, 4);
+            memcpy((unsigned char*)newBuffer->p+4, (unsigned char*)buffer->p + buffer->l-36, 8);
+            *(uint64_t*)((unsigned char*)newBuffer->p+12) = *(uint64_t*)((unsigned char*)newBuffer->p+4) + zoom;
             *sum = *sumsq = 0.0;
             rv = updateInterval(fp, newBuffer, sum, sumsq, zoom, tid, start, end, value);
             if(!rv) goto error;
@@ -1039,7 +1055,7 @@ int constructZoomLevels(bigWigFile_t *fp) {
 	while(it->data != NULL){
 	  for(j=0;j<it->intervals->l;j++){
 		for(k=0;k<fp->hdr->nLevels;k++){
-			if(addIntervalValue(fp, &(fp->writeBuffer->nNodes[k]), sum+k, sumsq+k, fp->writeBuffer->lastZoomBuffer[k], fp->hdr->bufSize/32, fp->hdr->zoomHdrs->level[k], i, it->intervals->start[j], it->intervals->end[j], it->intervals->value[j])) goto error;
+			if(addIntervalValue(fp, &(fp->writeBuffer->nNodes[k]), sum+k, sumsq+k, fp->writeBuffer->lastZoomBuffer[k], fp->hdr->bufSize/40, fp->hdr->zoomHdrs->level[k], i, it->intervals->start[j], it->intervals->end[j], it->intervals->value[j])) goto error;
 			while(fp->writeBuffer->lastZoomBuffer[k]->next) fp->writeBuffer->lastZoomBuffer[k] = fp->writeBuffer->lastZoomBuffer[k]->next;
 		}
 	  }
@@ -1071,7 +1087,7 @@ error:
 
 int writeZoomLevels(bigWigFile_t *fp) {
     uint64_t offset1, offset2, idxSize = 0;
-    uint32_t i, j, four = 0, last, vector[6] = {0, 0, 0, 0, 0, 0}; //The last 8 bytes are left as 0;
+    uint32_t i, j, four = 0;  //64-bit fork: root node written field-by-field (no u32 vector)
     uint8_t wrote, one = 0;
     uint16_t actualNLevels = 0;
     int rv;
@@ -1104,8 +1120,15 @@ int writeZoomLevels(bigWigFile_t *fp) {
             if(fwrite(wb->compressP, sizeof(uint8_t), sz, fp->URL->x.fp) != sz) return 3;
 
             //Add an entry into the index
-            last = (zb->l - 32)>>2;
-            if(addIndexEntry(fp, ((uint32_t*)zb->p)[0], ((uint32_t*)zb->p)[last], ((uint32_t*)zb->p)[1], ((uint32_t*)zb->p)[last+2], bwTell(fp)-sz, sz)) return 4;
+            //64-bit fork: 40B zoom records -- index entry = {first chromId@0, last chromId,
+            //first start u64@4, last end u64@+12}. Last record begins at zb->l-40.
+            {
+                uint8_t *zp = (uint8_t*)zb->p;
+                uint8_t *lastr = zp + zb->l - 40;
+                if(addIndexEntry(fp, *(uint32_t*)(zp+0), *(uint32_t*)(lastr+0),
+                                     *(uint64_t*)(zp+4), *(uint64_t*)(lastr+12),
+                                     bwTell(fp)-sz, sz)) return 4;
+            }
 
             wb->nBlocks++;
             wb->l = 24;
@@ -1145,7 +1168,7 @@ int writeZoomLevels(bigWigFile_t *fp) {
         if(fwrite(&(root->chrIdxEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 10;
         if(fwrite(&(root->baseEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 11;
         if(fwrite(&idxSize, sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 12;
-        four = fp->hdr->bufSize/32;
+        four = fp->hdr->bufSize/40;
         if(fwrite(&four, sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 13;
         four = 0;
         if(fwrite(&four, sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 14; //padding
@@ -1157,17 +1180,19 @@ int writeZoomLevels(bigWigFile_t *fp) {
         if(fwrite(&one, sizeof(uint8_t), 1, fp->URL->x.fp) != 1) return 17; //one byte of padding
         if(fwrite(&(root->nChildren), sizeof(uint16_t), 1, fp->URL->x.fp) != 1) return 18;
         for(j=0; j<root->nChildren; j++) {
-            vector[0] = root->chrIdxStart[j];
-            vector[1] = root->baseStart[j];
-            vector[2] = root->chrIdxEnd[j];
-            vector[3] = root->baseEnd[j];
+            //64-bit fork: per child = chrIdxStart(u32) baseStart(u64) chrIdxEnd(u32) baseEnd(u64) = 24B,
+            //then leaf: dataOffset(u64)+size(u64) [40B]; twig: child-offset placeholder(u64) [32B]
+            if(fwrite(&(root->chrIdxStart[j]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 19;
+            if(fwrite(&(root->baseStart[j]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 19;
+            if(fwrite(&(root->chrIdxEnd[j]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 19;
+            if(fwrite(&(root->baseEnd[j]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 19;
             if(root->isLeaf) {
-                //Include the offset and size
-                if(fwrite(vector, sizeof(uint32_t), 4, fp->URL->x.fp) != 4) return 19;
                 if(fwrite(&(root->dataOffset[j]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 20;
                 if(fwrite(&(root->x.size[j]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 21;
             } else {
-                if(fwrite(vector, sizeof(uint32_t), 6, fp->URL->x.fp) != 6) return 22;
+                uint64_t zero64 = 0;
+                root->dataOffset[j] = 0;
+                if(fwrite(&zero64, sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 22;
             }
         }
 
