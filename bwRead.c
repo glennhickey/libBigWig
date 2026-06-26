@@ -257,7 +257,7 @@ static chromList_t *bwReadChromList(bigWigFile_t *bw) {
 
     cl->nKeys = itemCount;
     cl->chrom = calloc(itemCount, sizeof(char*));
-    cl->len = calloc(itemCount, sizeof(uint32_t));
+    cl->len = calloc(itemCount, sizeof(uint64_t));  //64-bit fork: cl->len is u64* (B1: was sizeof(uint32_t) -> heap overflow)
     if(!cl->chrom) goto error;
     if(!cl->len) goto error;
 

@@ -23,7 +23,7 @@ int main() {
     fp = bwOpen("/tmp/test64deep.bw", NULL, "r");
     if(!fp) return 1;
     bwOverlappingIntervals_t *iv = bwGetOverlappingIntervals(fp, "uni", b+1000000ULL, b+1000050ULL);
-    printf("data root isLeaf=%d (0=>TWIG)  mid-range base intervals: %u\n", fp->idx?fp->idx->root->isLeaf:-1, iv?iv->l:0);
+    printf("data root isLeaf=%d (0=>TWIG)  mid-range base intervals: %"PRIu64"\n", fp->idx?fp->idx->root->isLeaf:-1, iv?(uint64_t)iv->l:0);  //64-bit fork (H2): iv->l is u64
     int ok = (iv && iv->l==5 && iv->value[0]==1.0f && iv->start[0]>=b+1000000ULL); if(iv) bwDestroyOverlappingIntervals(iv);
     double expect = (double)N*10.0;
     double *sf = bwStatsFromFull(fp, "uni", b, b+N*10, 1, sum);

@@ -22,7 +22,7 @@ int main() {
     if(!fp) { fprintf(stderr,"reopen failed\n"); return 1; }
     bwOverlappingIntervals_t *iv = bwGetOverlappingIntervals(fp, "uni", 39999999000ULL, 40000003000ULL);
     if(!iv) { fprintf(stderr,"overlap NULL\n"); return 1; }
-    printf("base intervals: %"PRIu32"\n", iv->l);
+    printf("base intervals: %"PRIu64"\n", iv->l);  //64-bit fork (H2): iv->l is u64
     for(uint32_t i=0;i<iv->l;i++) printf("  [%"PRIu64",%"PRIu64") = %g\n", iv->start[i], iv->end[i], iv->value[i]);
     int ok = (iv->l>=2 && iv->start[0]==40000000000ULL && iv->value[0]==3.5f && iv->start[1]==40000001000ULL && iv->value[1]==7.0f);
     bwDestroyOverlappingIntervals(iv);

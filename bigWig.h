@@ -223,8 +223,8 @@ typedef struct {
  * @brief Holds interval:value associations
  */
 typedef struct {
-    uint32_t l; /**<Number of intervals held*/
-    uint32_t m; /**<Maximum number of values/intervals the struct can hold*/
+    uint64_t l; /**<Number of intervals held (64-bit fork H2: >4Gbp per-base queries)*/
+    uint64_t m; /**<Maximum number of values/intervals the struct can hold (64-bit fork H2)*/
     uint64_t *start; /**<The start positions (0-based half open) (64-bit fork)*/
     uint64_t *end; /**<The end positions (0-based half open) (64-bit fork)*/
     float *value; /**<The value associated with each position*/

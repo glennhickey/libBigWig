@@ -50,7 +50,8 @@ void destroyVals_t(struct vals_t *v) {
 double getScalar(uint64_t i_start, uint64_t i_end, uint64_t b_start, uint64_t b_end) {  //64-bit fork: positions u64
     double rv = 0.0;
     if(b_start <= i_start) {
-        if(b_end > i_start) rv = ((double)(b_end - i_start))/(b_end-b_start);
+        //64-bit fork (H4): cap the numerator at i_end when the block fully spans the query
+        if(b_end > i_start) rv = ((double)((b_end < i_end ? b_end : i_end) - i_start))/(b_end-b_start);
     } else if(b_start < i_end) {
         if(b_end < i_end) rv = ((double)(b_end - b_start))/(b_end-b_start);
         else rv = ((double)(i_end - b_start))/(b_end-b_start);
@@ -376,7 +377,7 @@ static double intCoverage(bwOverlappingIntervals_t* ints, uint64_t start, uint64
 
 static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid, uint64_t start, uint64_t end) {
     uint32_t i, j;
-    double o = 0.0;
+    double o = 0.0, coverage = 0.0;  //64-bit fork (H3): track coverage to tell no-data from sum==0
     struct vals_t *v = NULL;
 
     if(!blocks->n) return strtod("NaN", NULL);
@@ -390,11 +391,14 @@ static double blockSum(bigWigFile_t *fp, bwOverlapBlock_t *blocks, uint32_t tid,
             //sum contributes scaled by its fractional overlap with the query bin. (The old
             //sizeUse=scalar truncated the fraction to a uint32_t 0/1 -> wrong sum at zoom levels.)
             o += v->vals[j]->sum * v->vals[j]->scalar;
+            coverage += v->vals[j]->nBases * v->vals[j]->scalar;  //64-bit fork (H3)
         }
         destroyVals_t(v);
     }
 
-    if(o == 0.0) return strtod("NaN", NULL);
+    //64-bit fork (H3): NaN only when there is genuinely no data; a covered bin that
+    //sums to exactly 0 (e.g. an uncovered depth column) must return 0.0, like intSum.
+    if(!coverage) return strtod("NaN", NULL);
     return o;
 
 error:

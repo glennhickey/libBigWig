@@ -40,9 +40,9 @@ static bwRTree_t *readRTreeIdx(bigWigFile_t *fp, uint64_t offset) {
     if(bwRead(&(node->blockSize), sizeof(uint32_t), 1, fp) != 1) goto error;
     if(bwRead(&(node->nItems), sizeof(uint64_t), 1, fp) != 1) goto error;
     if(bwRead(&(node->chrIdxStart), sizeof(uint32_t), 1, fp) != 1) goto error;
-    if(bwRead(&(node->baseStart), sizeof(uint32_t), 1, fp) != 1) goto error;
+    if(bwRead(&(node->baseStart), sizeof(uint64_t), 1, fp) != 1) goto error;  //64-bit fork (L1)
     if(bwRead(&(node->chrIdxEnd), sizeof(uint32_t), 1, fp) != 1) goto error;
-    if(bwRead(&(node->baseEnd), sizeof(uint32_t), 1, fp) != 1) goto error;
+    if(bwRead(&(node->baseEnd), sizeof(uint64_t), 1, fp) != 1) goto error;  //64-bit fork (L1)
     if(bwRead(&(node->idxSize), sizeof(uint64_t), 1, fp) != 1) goto error;
     if(bwRead(&(node->nItemsPerSlot), sizeof(uint32_t), 1, fp) != 1) goto error;
     //Padding
@@ -708,7 +708,7 @@ error:
 //If includeNA is not 0 then ->start is also NULL, since it's implied
 //Note that bwDestroyOverlappingIntervals() will work in either case
 bwOverlappingIntervals_t *bwGetValues(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end, int includeNA) {
-    uint32_t i, n;
+    uint64_t i, n;  //64-bit fork (H2): i/n count per-base output, can exceed 2^32
     uint64_t j;  //64-bit fork: j iterates per-base positions (>2^32), must not truncate
     bwOverlappingIntervals_t *output = NULL;
     bwOverlappingIntervals_t *intermediate = bwGetOverlappingIntervals(fp, chrom, start, end);

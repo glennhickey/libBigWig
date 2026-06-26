@@ -443,18 +443,18 @@ int bwAppendIntervals(bigWigFile_t *fp, const uint64_t *start, const uint64_t *e
     if(wb->ltype != 1) return 3;
 
     for(i=0; i<n; i++) {
-        if(wb->l+12 > fp->hdr->bufSize) {
+        if(wb->l+20 > fp->hdr->bufSize) {  //64-bit fork (B3): bedGraph record is 20B
             if(i>0) { //otherwise it's already set
                 wb->end = end[i-1];
             }
             flushBuffer(fp);
             wb->start = start[i];
         }
-        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint32_t))) return 4;
-        if(!memcpy((char*)wb->p+wb->l+4, &(end[i]), sizeof(uint32_t))) return 5;
-        if(!memcpy((char*)wb->p+wb->l+8, &(values[i]), sizeof(float))) return 6;
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 4;
+        if(!memcpy((char*)wb->p+wb->l+8, &(end[i]), sizeof(uint64_t))) return 5;
+        if(!memcpy((char*)wb->p+wb->l+16, &(values[i]), sizeof(float))) return 6;
         updateStats(fp, end[i]-start[i], values[i]);
-        wb->l += 12;
+        wb->l += 20;
     }
     wb->end = end[i-1];
 
@@ -480,15 +480,15 @@ int bwAddIntervalSpans(bigWigFile_t *fp, const char *chrom, const uint64_t *star
     wb->ltype = 2;
 
     for(i=0; i<n; i++) {
-        if(wb->l + 8 >= fp->hdr->bufSize) { //8 bytes/entry
+        if(wb->l + 12 >= fp->hdr->bufSize) { //64-bit fork (B2): varStep record is 12B
             if(i) wb->end = start[i-1]+span;
             flushBuffer(fp);
             wb->start = start[i];
         }
-        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint32_t))) return 5;
-        if(!memcpy((char*)wb->p+wb->l+4, &(values[i]), sizeof(float))) return 6;
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 5;
+        if(!memcpy((char*)wb->p+wb->l+8, &(values[i]), sizeof(float))) return 6;
         updateStats(fp, span, values[i]);
-        wb->l += 8;
+        wb->l += 12;
     }
     wb->end = start[n-1] + span;
 
@@ -504,15 +504,15 @@ int bwAppendIntervalSpans(bigWigFile_t *fp, const uint64_t *start, const float *
     if(wb->ltype != 2) return 3;
 
     for(i=0; i<n; i++) {
-        if(wb->l + 8 >= fp->hdr->bufSize) {
+        if(wb->l + 12 >= fp->hdr->bufSize) {  //64-bit fork (B2): varStep record is 12B
             if(i) wb->end = start[i-1]+wb->span;
             flushBuffer(fp);
             wb->start = start[i];
         }
-        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint32_t))) return 4;
-        if(!memcpy((char*)wb->p+wb->l+4, &(values[i]), sizeof(float))) return 5;
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 4;
+        if(!memcpy((char*)wb->p+wb->l+8, &(values[i]), sizeof(float))) return 5;
         updateStats(fp, wb->span, values[i]);
-        wb->l += 8;
+        wb->l += 12;
     }
     wb->end = start[n-1] + wb->span;
 
@@ -539,7 +539,7 @@ int bwAddIntervalSpanSteps(bigWigFile_t *fp, const char *chrom, uint64_t start, 
 
     for(i=0; i<n; i++) {
         if(wb->l + 4 >= fp->hdr->bufSize) {
-            wb->end = wb->start + ((wb->l-24)>>2) * step;
+            wb->end = wb->start + ((wb->l-32)>>2) * step;  //64-bit fork (B4): 32B header
             flushBuffer(fp);
             wb->start = wb->end;
         }
@@ -547,7 +547,7 @@ int bwAddIntervalSpanSteps(bigWigFile_t *fp, const char *chrom, uint64_t start, 
         updateStats(fp, wb->span, values[i]);
         wb->l += 4;
     }
-    wb->end = wb->start + (wb->l>>2) * step;
+    wb->end = wb->start + ((wb->l-32)>>2) * step;  //64-bit fork (B4): 32B header
 
     return 0;
 }
@@ -562,7 +562,7 @@ int bwAppendIntervalSpanSteps(bigWigFile_t *fp, const float *values, uint32_t n)
 
     for(i=0; i<n; i++) {
         if(wb->l + 4 >= fp->hdr->bufSize) {
-            wb->end = wb->start + ((wb->l-24)>>2) * wb->step;
+            wb->end = wb->start + ((wb->l-32)>>2) * wb->step;  //64-bit fork (B4): 32B header
             flushBuffer(fp);
             wb->start = wb->end;
         }
@@ -570,7 +570,7 @@ int bwAppendIntervalSpanSteps(bigWigFile_t *fp, const float *values, uint32_t n)
         updateStats(fp, wb->span, values[i]);
         wb->l += 4;
     }
-    wb->end = wb->start + (wb->l>>2) * wb->step;
+    wb->end = wb->start + ((wb->l-32)>>2) * wb->step;  //64-bit fork (B4): 32B header
 
     return 0;
 }
@@ -772,9 +772,9 @@ int writeIndex(bigWigFile_t *fp) {
     if(fwrite(&(fp->writeBuffer->blockSize), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 6;
     if(fwrite(&(fp->writeBuffer->nBlocks), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 7;
     if(fwrite(&(root->chrIdxStart[0]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 8;
-    if(fwrite(&(root->baseStart[0]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 9;
+    if(fwrite(&(root->baseStart[0]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 9;  //64-bit fork (L1)
     if(fwrite(&(root->chrIdxEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 10;
-    if(fwrite(&(root->baseEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 11;
+    if(fwrite(&(root->baseEnd[root->nChildren-1]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 11;  //64-bit fork (L1)
     if(fwrite(&idxSize, sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 12;
     four = 1;
     if(fwrite(&four, sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 13;
@@ -813,7 +813,8 @@ int writeIndex(bigWigFile_t *fp) {
 //This may or may not produce the requested number of zoom levels
 int makeZoomLevels(bigWigFile_t *fp) {
     uint32_t meanBinSize, i;
-    uint32_t multiplier = 4, zoom = 10, maxZoom = 0;
+    uint32_t multiplier = 4;
+    uint64_t zoom = 10, maxZoom = 0;  //64-bit fork (H1): chrom lengths are u64
     uint16_t nLevels = 0;
 
     meanBinSize = ((double) fp->writeBuffer->runningWidthSum)/(fp->writeBuffer->nEntries);
@@ -1164,9 +1165,9 @@ int writeZoomLevels(bigWigFile_t *fp) {
         if(fwrite(&(fp->writeBuffer->blockSize), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 6;
         if(fwrite(&(fp->writeBuffer->nBlocks), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 7;
         if(fwrite(&(root->chrIdxStart[0]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 8;
-        if(fwrite(&(root->baseStart[0]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 9;
+        if(fwrite(&(root->baseStart[0]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 9;  //64-bit fork (L1)
         if(fwrite(&(root->chrIdxEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 10;
-        if(fwrite(&(root->baseEnd[root->nChildren-1]), sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 11;
+        if(fwrite(&(root->baseEnd[root->nChildren-1]), sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 11;  //64-bit fork (L1)
         if(fwrite(&idxSize, sizeof(uint64_t), 1, fp->URL->x.fp) != 1) return 12;
         four = fp->hdr->bufSize/40;
         if(fwrite(&four, sizeof(uint32_t), 1, fp->URL->x.fp) != 1) return 13;
