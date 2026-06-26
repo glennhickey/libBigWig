@@ -81,6 +81,20 @@ int bwCreateHdr(bigWigFile_t *fp, int32_t maxZooms) {
     return 0;
 }
 
+//64-bit vector fork: like bwCreateHdr but marks the file vector (N float components/record).
+//bwWriteHdr then writes BIGWIG64VEC_MAGIC + fieldCount=N.
+int bwCreateHdrVec(bigWigFile_t *fp, int32_t maxZooms, uint32_t N) {
+    int rv;
+    if(N < 1) return 10;
+    rv = bwCreateHdr(fp, maxZooms);
+    if(rv) return rv;
+    //A record is 16 + 4N bytes; it must fit in a data block (after the 32-byte block header).
+    if(32 + 16 + 4*(uint64_t)N > fp->hdr->bufSize) return 11;
+    fp->vecN = N;
+    fp->hdr->fieldCount = (uint16_t) N;
+    return 0;
+}
+
 //return 0 on success
 static int writeAtPos(void *ptr, size_t sz, size_t nmemb, size_t pos, FILE *fp) {
     size_t curpos = ftell(fp);
@@ -185,7 +199,7 @@ static int writeChromList(FILE *fp, chromList_t *cl) {
 //returns 0 on success
 //Still need to fill in indexOffset
 int bwWriteHdr(bigWigFile_t *bw) {
-    uint32_t magic = BIGWIG64_MAGIC;  //64-bit fork: non-standard magic
+    uint32_t magic = bw->vecN ? BIGWIG64VEC_MAGIC : BIGWIG64_MAGIC;  //64-bit fork: non-standard magic (vec variant if vecN)
     uint16_t two = 4;
     FILE *fp;
     const uint8_t pbuff[58] = {0}; // 58 bytes of nothing
@@ -199,6 +213,10 @@ int bwWriteHdr(bigWigFile_t *bw) {
     if(fwrite(&magic, sizeof(uint32_t), 1, fp) != 1) return 4;
     if(fwrite(&two, sizeof(uint16_t), 1, fp) != 1) return 5;
     if(fwrite(p, sizeof(uint8_t), 58, fp) != 58) return 6;
+    if(bw->vecN) {  //64-bit vector fork: store N in fieldCount (offset 0x20)
+        uint16_t fc = (uint16_t) bw->vecN;
+        if(writeAtPos(&fc, sizeof(uint16_t), 1, 0x20, fp)) return 12;
+    }
 
     //Empty zoom headers
     if(bw->hdr->nLevels) {
@@ -329,7 +347,7 @@ static int flushBuffer(bigWigFile_t *fp) {
     //Determine the number of items (32-byte header; records: bedGraph 20, varStep 12, fixedStep 4)
     switch(wb->ltype) {
     case 1:
-        nItems = (wb->l-32)/20;
+        nItems = (wb->l-32) / (fp->vecN ? (16 + 4*fp->vecN) : 20);  //64-bit vector fork: stride 16+4N
         break;
     case 2:
         nItems = (wb->l-32)/12;
@@ -458,6 +476,94 @@ int bwAppendIntervals(bigWigFile_t *fp, const uint64_t *start, const uint64_t *e
     }
     wb->end = end[i-1];
 
+    return 0;
+}
+
+//64-bit vector fork: type-1 bedGraph packer with N float components/record (stride 16+4N).
+//values is n*N flattened (interval i, component c at values[i*N+c]); sorted, non-overlapping.
+int bwAddIntervalsVec(bigWigFile_t *fp, const char* const* chrom, const uint64_t *start, const uint64_t *end, const float *values, uint32_t n) {
+    uint32_t tid = 0, i, N, rec;
+    const char *lastChrom = NULL;
+    bwWriteBuffer_t *wb = fp->writeBuffer;
+    if(!n) return 0;
+    if(!fp->isWrite) return 1;
+    if(!wb) return 2;
+    if(!fp->vecN) return 14;  //not a vector file
+    N = fp->vecN; rec = 16 + 4*N;
+
+    if(wb->ltype != 1) if(flushBuffer(fp)) return 3;
+    if(wb->l + 32 + rec > fp->hdr->bufSize) if(flushBuffer(fp)) return 4;
+    lastChrom = chrom[0];
+    tid = bwGetTid(fp, chrom[0]);
+    if(tid == (uint32_t) -1) return 5;
+    if(tid != wb->tid) {
+        if(flushBuffer(fp)) return 6;
+        wb->tid = tid;
+        wb->start = start[0];
+        wb->end = end[0];
+    }
+
+    wb->ltype = 1;
+    if(wb->l <= 32) {
+        wb->l = 32;   //reserve the 32-byte block header
+        wb->start = start[0];
+        wb->span = 0;
+        wb->step = 0;
+    }
+    if(!memcpy((char*)wb->p+wb->l, start, sizeof(uint64_t))) return 7;
+    if(!memcpy((char*)wb->p+wb->l+8, end, sizeof(uint64_t))) return 8;
+    if(!memcpy((char*)wb->p+wb->l+16, values, sizeof(float)*N)) return 9;
+    updateStats(fp, end[0]-start[0], values[0]);
+    wb->l += rec;
+
+    for(i=1; i<n; i++) {
+        if(strcmp(chrom[i],lastChrom) != 0) {
+            wb->end = end[i-1];
+            flushBuffer(fp);
+            lastChrom = chrom[i];
+            tid = bwGetTid(fp, chrom[i]);
+            if(tid == (uint32_t) -1) return 10;
+            wb->tid = tid;
+            wb->start = start[i];
+        }
+        if(wb->l+rec > fp->hdr->bufSize) {
+            wb->end = end[i-1];
+            flushBuffer(fp);
+            wb->start = start[i];
+        }
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 11;
+        if(!memcpy((char*)wb->p+wb->l+8, &(end[i]), sizeof(uint64_t))) return 12;
+        if(!memcpy((char*)wb->p+wb->l+16, values + (size_t)i*N, sizeof(float)*N)) return 13;
+        updateStats(fp, end[i]-start[i], values[(size_t)i*N]);
+        wb->l += rec;
+    }
+    wb->end = end[i-1];
+    return 0;
+}
+
+int bwAppendIntervalsVec(bigWigFile_t *fp, const uint64_t *start, const uint64_t *end, const float *values, uint32_t n) {
+    uint32_t i, N, rec;
+    bwWriteBuffer_t *wb = fp->writeBuffer;
+    if(!n) return 0;
+    if(!fp->isWrite) return 1;
+    if(!wb) return 2;
+    if(wb->ltype != 1) return 3;
+    if(!fp->vecN) return 7;
+    N = fp->vecN; rec = 16 + 4*N;
+
+    for(i=0; i<n; i++) {
+        if(wb->l+rec > fp->hdr->bufSize) {
+            if(i>0) wb->end = end[i-1];
+            flushBuffer(fp);
+            wb->start = start[i];
+        }
+        if(!memcpy((char*)wb->p+wb->l, &(start[i]), sizeof(uint64_t))) return 4;
+        if(!memcpy((char*)wb->p+wb->l+8, &(end[i]), sizeof(uint64_t))) return 5;
+        if(!memcpy((char*)wb->p+wb->l+16, values + (size_t)i*N, sizeof(float)*N)) return 6;
+        updateStats(fp, end[i]-start[i], values[(size_t)i*N]);
+        wb->l += rec;
+    }
+    wb->end = end[i-1];
     return 0;
 }
 

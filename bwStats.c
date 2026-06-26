@@ -541,3 +541,43 @@ double *bwStats(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t en
     if(level == -1) return bwStatsFromFull(fp, chrom, start, end, nBins, type);
     return bwStatsFromZoom(fp, level, tid, start, end, nBins, type);
 }
+
+//================ 64-bit vector fork: per-component stats (VECTOR_FORMAT.md) ================
+//Data-level only (zoom deferred).  out is nBins*N (bin b, component c at out[b*N+c]).
+//type sum:  out[b*N+c] = sum over overlapping intervals of value_c * overlap_bases.
+//type mean: that / covered bases.  Uncovered bin -> 0 (sum) / NaN (mean).
+int bwStatsVec(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end, uint32_t nBins, enum bwStatsType type, double *out) {
+    uint32_t b, c, N;
+    uint64_t i, pos, end2;
+    bwOverlappingIntervalsVec_t *ints;
+    if(!fp->vecN || !out || !nBins) return 1;
+    if(type != sum && type != mean) return 2;
+    N = fp->vecN;
+    pos = start;
+    for(b=0; b<nBins; b++) {
+        end2 = start + (uint64_t)(((double)(end-start)*(b+1))/((double) nBins));
+        for(c=0; c<N; c++) out[(size_t)b*N + c] = 0.0;
+        ints = bwGetOverlappingIntervalsVec(fp, chrom, pos, end2);
+        if(ints && ints->l) {
+            double cov = 0.0;
+            for(i=0; i<ints->l; i++) {
+                uint64_t s = ints->start[i], e = ints->end[i];
+                if(s < pos) s = pos;
+                if(e > end2) e = end2;
+                if(e <= s) continue;
+                double ov = (double)(e - s);
+                cov += ov;
+                for(c=0; c<N; c++) out[(size_t)b*N + c] += ov * (double) ints->value[(size_t)i*N + c];
+            }
+            if(type == mean) {
+                if(cov > 0.0) for(c=0; c<N; c++) out[(size_t)b*N + c] /= cov;
+                else          for(c=0; c<N; c++) out[(size_t)b*N + c] = strtod("NaN", NULL);
+            }
+        } else if(type == mean) {
+            for(c=0; c<N; c++) out[(size_t)b*N + c] = strtod("NaN", NULL);
+        }
+        if(ints) bwDestroyOverlappingIntervalsVec(ints);
+        pos = end2;
+    }
+    return 0;
+}
