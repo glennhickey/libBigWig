@@ -128,7 +128,11 @@ static void bwHdrRead(bigWigFile_t *bw) {
     if(!bw->hdr) return;
 
     if(bwRead((void*) &magic, sizeof(uint32_t), 1, bw) != 1) goto error; //0x0
-    if(magic != BIGWIG_MAGIC && magic != BIGWIG64_MAGIC && magic != BIGBED_MAGIC) goto error;  //64-bit fork
+    if(magic == BIGWIG_MAGIC) {  //64-bit fork: a standard 32-bit bigWig would be silently misparsed by the u64 R-tree/interval readers -- reject it loudly
+        fprintf(stderr, "[bwHdrRead] standard 32-bit bigWig (BIGWIG_MAGIC) is not supported by this 64-bit libBigWig fork; regenerate it with the 64-bit writer (e.g. `taffy depth --bigwig`).\n");
+        goto error;
+    }
+    if(magic != BIGWIG64_MAGIC && magic != BIGBED_MAGIC) goto error;  //64-bit fork
 
     if(bwRead((void*) &(bw->hdr->version), sizeof(uint16_t), 1, bw) != 1) goto error; //0x4
     if(bwRead((void*) &(bw->hdr->nLevels), sizeof(uint16_t), 1, bw) != 1) goto error; //0x6
