@@ -1208,7 +1208,7 @@ int constructZoomLevelsVec(bigWigFile_t *fp) {
         for(w=0; w<len; w += W) {
             uint64_t we = (w+W < len) ? w+W : len, j;
             iv = bwGetOverlappingIntervalsVec(fp, fp->cl->chrom[ci], w, we);
-            if(!iv) continue;
+            if(!iv) goto done;   //vector fork: NULL is error-only here (empty window -> non-NULL n=0); propagate
             for(j=0; j<iv->l; j++) {
                 uint64_t s = iv->start[j], e = iv->end[j], st;
                 const float *v = iv->value + (size_t)j*N;

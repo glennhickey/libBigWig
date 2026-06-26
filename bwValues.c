@@ -580,13 +580,17 @@ void bwDestroyOverlappingIntervalsVec(bwOverlappingIntervalsVec_t *o) {
 static bwOverlappingIntervalsVec_t *pushIntervalsVec(bwOverlappingIntervalsVec_t *o, uint64_t start, uint64_t end, const float *value) {
     uint32_t c, N = o->N;
     if(o->l+1 >= o->m) {
+        uint64_t *ns, *ne; float *nv;   //realloc into temps so OOM doesn't orphan the old block
         o->m = roundup(o->l+1);
-        o->start = realloc(o->start, o->m * sizeof(uint64_t));
-        if(!o->start) goto error;
-        o->end = realloc(o->end, o->m * sizeof(uint64_t));
-        if(!o->end) goto error;
-        o->value = realloc(o->value, o->m * (size_t)N * sizeof(float));
-        if(!o->value) goto error;
+        ns = realloc(o->start, o->m * sizeof(uint64_t));
+        if(!ns) goto error;
+        o->start = ns;
+        ne = realloc(o->end, o->m * sizeof(uint64_t));
+        if(!ne) goto error;
+        o->end = ne;
+        nv = realloc(o->value, o->m * (size_t)N * sizeof(float));
+        if(!nv) goto error;
+        o->value = nv;
     }
     o->start[o->l] = start;
     o->end[o->l] = end;

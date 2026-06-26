@@ -615,8 +615,9 @@ int bwStatsVec(bigWigFile_t *fp, const char *chrom, uint64_t start, uint64_t end
                         for(c=0;c<N;c++) out[(size_t)b*N+c] = 0.0;
                         blocks = walkRTreeNodes(fp, fp->hdr->zoomHdrs->idx[level]->root, tid, pos, end2);
                         if(blocks) {
-                            accumZoomVec(fp, blocks, tid, pos, end2, N, out + (size_t)b*N, &cov);
+                            int arv = accumZoomVec(fp, blocks, tid, pos, end2, N, out + (size_t)b*N, &cov);
                             destroyBWOverlapBlock(blocks);
+                            if(arv) return 3;   //vector fork: I/O/OOM mid-zoom-stat -> fail, don't return partial sums
                         }
                         if(type == mean) {
                             if(cov > 0.0) for(c=0;c<N;c++) out[(size_t)b*N+c] /= cov;
